@@ -41,6 +41,25 @@ function getCardFramePath() {
     return `./image/Four Sale 柄.png`;
 }
 
+function createPropertyCardElement(val, { clickable = false, onClick = null } = {}) {
+    const card = document.createElement("div");
+    card.className = clickable ? "card" : "game-card";
+    card.innerHTML = `
+        <img src="${getCardImagePath(val)}" alt="物件 No.${val}" class="card-image"
+            onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
+        <div class="card-illustration-fallback" style="display:none;">${getCardEmoji(val)}</div>
+        <img src="${getCardFramePath()}" alt="" class="card-frame">
+        <div class="card-num card-num-top-left">${val}</div>
+        <div class="card-num card-num-top-right">${val}</div>
+        <div class="card-num card-num-bottom-left">${val}</div>
+        <div class="card-num card-num-bottom-right">${val}</div>
+    `;
+    if (clickable && typeof onClick === "function") {
+        card.onclick = onClick;
+    }
+    return card;
+}
+
 export function updateUI() {
     const setupContainer = document.getElementById("setup-container");
     const lobbyContainer = document.getElementById("lobby-container");
@@ -301,20 +320,11 @@ function renderMarket() {
         listEl.appendChild(emptyText);
     } else {
         displayMarket.forEach((val) => {
-            const card = document.createElement("div");
-            card.className = "game-card";
             if (game.phase === "BID") {
-                card.innerHTML = `
-                    <img src="${getCardImagePath(val)}" alt="物件 No.${val}" class="card-image"
-                        onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-                    <div class="card-illustration-fallback" style="display:none;">${getCardEmoji(val)}</div>
-                    <img src="${getCardFramePath()}" alt="" class="card-frame">
-                    <div class="card-num card-num-top-left">${val}</div>
-                    <div class="card-num card-num-top-right">${val}</div>
-                    <div class="card-num card-num-bottom-left">${val}</div>
-                    <div class="card-num card-num-bottom-right">${val}</div>
-                `;
+                listEl.appendChild(createPropertyCardElement(val, { clickable: false }));
             } else {
+                const card = document.createElement("div");
+                card.className = "game-card";
                 card.style.background = "#d4efdf";
                 card.style.borderColor = "#27ae60";
                 card.innerHTML = `
@@ -324,8 +334,8 @@ function renderMarket() {
                     <div class="card-num card-num-bottom-left" style="color:#27ae60;">$${val}k</div>
                     <div class="card-num card-num-bottom-right" style="color:#27ae60;">$${val}k</div>
                 `;
+                listEl.appendChild(card);
             }
-            listEl.appendChild(card);
         });
     }
 
@@ -347,6 +357,7 @@ function renderOwnedCards() {
     const ownedListEl = document.getElementById("owned-cards-list");
     if (!ownedListEl) return;
     ownedListEl.innerHTML = "";
+    ownedListEl.style.alignItems = "flex-end";
 
     const me = game.players.find((p) => p.id === window.myId);
     const history = me && Array.isArray(me.history) ? me.history : [];
@@ -356,11 +367,8 @@ function renderOwnedCards() {
     }
 
     history.forEach((val) => {
-        const badge = document.createElement("span");
-        badge.className = "score-badge";
-        badge.style.padding = "4px 8px";
-        badge.innerText = `No.${val} ${getCardEmoji(val)}`;
-        ownedListEl.appendChild(badge);
+        if (!val) return;
+        ownedListEl.appendChild(createPropertyCardElement(val, { clickable: false }));
     });
 }
 
@@ -474,24 +482,16 @@ function renderConsoleAndHand() {
         if (Array.isArray(me.hand)) {
             me.hand.forEach((val) => {
                 if (!val) return;
-                const card = document.createElement("div");
-                card.className = "card";
-                card.innerHTML = `
-                    <img src="${getCardImagePath(val)}" alt="物件 No.${val}" class="card-image"
-                        onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
-                    <div class="card-illustration-fallback" style="display:none;">${getCardEmoji(val)}</div>
-                    <img src="${getCardFramePath()}" alt="" class="card-frame">
-                    <div class="card-num card-num-top-left">${val}</div>
-                    <div class="card-num card-num-top-right">${val}</div>
-                    <div class="card-num card-num-bottom-left">${val}</div>
-                    <div class="card-num card-num-bottom-right">${val}</div>
-                `;
-                card.onclick = () => {
-                    if (confirm(`物件 No.${val} を提示しますか？`)) {
-                        sendPlayerAction(val);
-                    }
-                };
-                cardArea.appendChild(card);
+                cardArea.appendChild(
+                    createPropertyCardElement(val, {
+                        clickable: true,
+                        onClick: () => {
+                            if (confirm(`物件 No.${val} を提示しますか？`)) {
+                                sendPlayerAction(val);
+                            }
+                        }
+                    })
+                );
             });
         }
     }

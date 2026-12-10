@@ -13,22 +13,22 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.static(path.join(__dirname)));
 
-// roomId -> { id, players, game, socketToPlayerId }
+// roomId（＝合言葉） -> { id, passphrase, players, game, socketToPlayerId, cleanupTimer }
 const rooms = new Map();
 
-function generateRoomId() {
-    let id = "";
-    do {
-        id = String(Math.floor(10000000 + Math.random() * 90000000));
-    } while (rooms.has(id));
-    return id;
+function normalizePassphrase(raw) {
+    return String(raw || "").trim();
 }
 
-function getUniqueName(players, baseName) {
+function getUniqueName(players, baseName, ignorePlayerId = null) {
     const clean = (baseName || "").trim() || "プレイヤー";
     let candidate = clean;
     let counter = 1;
-    while (players.some((p) => !p.disconnected && p.name === candidate)) {
+    while (
+        players.some(
+            (p) => p.id !== ignorePlayerId && !p.disconnected && p.name === candidate
+        )
+    ) {
         candidate = `${clean}(${counter})`;
         counter += 1;
     }
@@ -45,8 +45,25 @@ function assignNextHostIfNeeded(room) {
     const nextHost = room.players.find((p) => !p.disconnected);
     if (nextHost) {
         nextHost.isHost = true;
-        room.game.log(`👑 ${nextHost.name} が新しいホストになりました。`);
+        room.game.log(`👑 ホストが退出したため、<b>${nextHost.name}</b> が新しいホストになりました。`);
     }
+}
+
+function scheduleEmptyRoomCleanup(room) {
+    if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = null;
+    }
+    const activeCount = room.players.filter((p) => !p.disconnected).length;
+    if (activeCount > 0) return;
+
+    // 一時切断からの復帰用に5分間保持
+    room.cleanupTimer = setTimeout(() => {
+        const stillActive = room.players.filter((p) => !p.disconnected).length;
+        if (stillActive === 0) {
+            rooms.delete(room.id);
+        }
+    }, 5 * 60 * 1000);
 }
 
 function buildPayloadForPlayer(room, targetPlayerId) {
@@ -104,16 +121,86 @@ function broadcastRoomState(room) {
     });
 }
 
-function removePlayerFromRoom(room, playerId, emitLeftEvent = true) {
-    if (!room) return;
+function attachPlayerToRoom(room, socket, playerId, preferredName, isRejoin = false) {
+    if (room.cleanupTimer) {
+        clearTimeout(room.cleanupTimer);
+        room.cleanupTimer = null;
+    }
+
+    const existing = room.players.find((p) => p.id === playerId);
+    if (existing) {
+        if (existing.socketId && existing.socketId !== socket.id) {
+            room.socketToPlayerId.delete(existing.socketId);
+        }
+        const wasDisconnected = Boolean(existing.disconnected);
+        existing.socketId = socket.id;
+        existing.disconnected = false;
+
+        if (preferredName && preferredName.trim() && !room.game.isGameStarted) {
+            existing.name = getUniqueName(room.players, preferredName, existing.id);
+        }
+
+        const gp = room.game.players.find((p) => p.id === playerId);
+        if (gp) {
+            gp.alive = true;
+            gp.name = existing.name;
+        }
+
+        room.socketToPlayerId.set(socket.id, existing.id);
+        socket.join(room.id);
+
+        if (wasDisconnected) {
+            room.game.log(`🔄 ${existing.name} が再接続しました。`);
+        }
+
+        assignNextHostIfNeeded(room);
+        socket.emit("room_joined", { roomId: room.id, playerId: existing.id });
+        broadcastRoomState(room);
+        return true;
+    }
+
+    if (isRejoin) {
+        return false;
+    }
+
+    const playerName = getUniqueName(room.players, preferredName || "ゲスト", playerId);
+    const isSpectator = Boolean(room.game.isGameStarted);
+    const hasActiveHost = room.players.some((p) => p.isHost && !p.disconnected);
+
+    room.players.push({
+        id: playerId,
+        socketId: socket.id,
+        name: playerName,
+        spectator: isSpectator,
+        score: 0,
+        wins: 0,
+        isHost: !hasActiveHost,
+        disconnected: false
+    });
+
+    room.socketToPlayerId.set(socket.id, playerId);
+    socket.join(room.id);
+
+    room.game.log(
+        isSpectator
+            ? `👀 ${playerName} が観戦として入室しました。`
+            : `👥 ${playerName} が入室しました。`
+    );
+
+    socket.emit("room_joined", { roomId: room.id, playerId });
+    broadcastRoomState(room);
+    return true;
+}
+
+function leavePlayerExplicitly(room, playerId, emitLeftEvent = true) {
+    if (!room || !playerId) return;
     const idx = room.players.findIndex((p) => p.id === playerId);
     if (idx === -1) return;
 
     const player = room.players[idx];
-    const oldSocketId = player.socketId;
-    if (oldSocketId) {
-        room.socketToPlayerId.delete(oldSocketId);
-        const sock = io.sockets.sockets.get(oldSocketId);
+    if (player.socketId) {
+        room.socketToPlayerId.delete(player.socketId);
+        const sock = io.sockets.sockets.get(player.socketId);
         if (sock) {
             sock.leave(room.id);
             if (emitLeftEvent) {
@@ -122,23 +209,17 @@ function removePlayerFromRoom(room, playerId, emitLeftEvent = true) {
         }
     }
 
-    if (!room.game.isGameStarted) {
-        room.players.splice(idx, 1);
-        room.game.log(`🚪 ${player.name} が退室しました。`);
-    } else {
-        player.disconnected = true;
-        player.socketId = null;
-        room.game.log(`🚪 ${player.name} が退室（接続切れ）しました。`);
+    room.players.splice(idx, 1);
+    room.game.log(`🚪 ${player.name} が部屋を離脱しました。`);
+    room.game.onPlayerDisconnected(playerId);
 
-        const gp = room.game.players.find((p) => p.id === playerId);
-        if (gp) {
-            gp.alive = false;
-            gp.hand = [];
-        }
+    const gpIdx = room.game.players.findIndex((p) => p.id === playerId);
+    if (gpIdx !== -1 && !room.game.isGameStarted) {
+        room.game.players.splice(gpIdx, 1);
     }
 
-    const activeCount = room.players.filter((p) => !p.disconnected).length;
-    if (activeCount === 0) {
+    if (room.players.length === 0) {
+        if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
         rooms.delete(room.id);
         return;
     }
@@ -147,26 +228,59 @@ function removePlayerFromRoom(room, playerId, emitLeftEvent = true) {
     broadcastRoomState(room);
 }
 
+function markPlayerTemporarilyDisconnected(room, playerId, socketId) {
+    if (!room || !playerId) return;
+    const player = room.players.find((p) => p.id === playerId);
+    if (!player) return;
+
+    if (socketId) {
+        room.socketToPlayerId.delete(socketId);
+    }
+    if (player.socketId === socketId) {
+        player.socketId = null;
+    }
+    player.disconnected = true;
+    room.game.log(`🔌 ${player.name} の通信が一時切断されました（復帰待機中）。`);
+    room.game.onPlayerDisconnected(playerId);
+
+    assignNextHostIfNeeded(room);
+    broadcastRoomState(room);
+    scheduleEmptyRoomCleanup(room);
+}
+
 io.on("connection", (socket) => {
     let currentRoomId = null;
     let currentPlayerId = null;
 
-    socket.on("create_room", ({ name } = {}) => {
-        if (currentRoomId && rooms.has(currentRoomId)) {
-            const prevRoom = rooms.get(currentRoomId);
-            removePlayerFromRoom(prevRoom, currentPlayerId, false);
+    socket.on("create_room", ({ playerId, name, passphrase } = {}) => {
+        const cleanPassphrase = normalizePassphrase(passphrase);
+        if (!cleanPassphrase) {
+            socket.emit("room_error", { message: "作成する部屋の合言葉を入力してください。" });
+            return;
         }
 
-        const roomId = generateRoomId();
-        const playerId = socket.id;
-        const playerName = getUniqueName([], name || "ホスト");
+        if (rooms.has(cleanPassphrase)) {
+            socket.emit("room_error", {
+                message: "その合言葉の部屋はすでに存在します。別の合言葉にするか、「合言葉の部屋に入る」から参加してください。"
+            });
+            return;
+        }
+
+        const resolvedPlayerId = String(playerId || socket.id);
+
+        if (currentRoomId && rooms.has(currentRoomId)) {
+            markPlayerTemporarilyDisconnected(rooms.get(currentRoomId), currentPlayerId, socket.id);
+        }
+
+        const playerName = getUniqueName([], name || "ホスト", resolvedPlayerId);
         const gameEngine = new RoomGameEngine();
 
         const room = {
-            id: roomId,
+            id: cleanPassphrase,
+            passphrase: cleanPassphrase,
             players: [
                 {
-                    id: playerId,
+                    id: resolvedPlayerId,
                     socketId: socket.id,
                     name: playerName,
                     spectator: false,
@@ -177,80 +291,85 @@ io.on("connection", (socket) => {
                 }
             ],
             game: gameEngine,
-            socketToPlayerId: new Map([[socket.id, playerId]])
+            socketToPlayerId: new Map([[socket.id, resolvedPlayerId]]),
+            cleanupTimer: null
         };
 
-        rooms.set(roomId, room);
-        currentRoomId = roomId;
-        currentPlayerId = playerId;
-        socket.join(roomId);
+        rooms.set(cleanPassphrase, room);
+        currentRoomId = cleanPassphrase;
+        currentPlayerId = resolvedPlayerId;
+        socket.join(cleanPassphrase);
 
         gameEngine.log("🏠 <b>部屋を作成しました！</b>");
-        gameEngine.log(`部屋ID: <b>${roomId}</b> を一緒に遊ぶ人に共有してください。`);
+        gameEngine.log(`合言葉: <b>${cleanPassphrase}</b> を一緒に遊ぶ人に共有してください。`);
 
-        socket.emit("room_joined", { roomId, playerId });
+        socket.emit("room_joined", { roomId: cleanPassphrase, playerId: resolvedPlayerId });
         broadcastRoomState(room);
     });
 
-    socket.on("join_room", ({ roomId, name } = {}) => {
-        const cleanRoomId = String(roomId || "").trim();
-        const room = rooms.get(cleanRoomId);
+    socket.on("join_room", ({ playerId, passphrase, roomId, name } = {}) => {
+        const cleanPassphrase = normalizePassphrase(passphrase || roomId);
+        const room = rooms.get(cleanPassphrase);
 
         if (!room) {
-            socket.emit("room_error", { message: "指定された部屋が見つかりませんでした。" });
+            socket.emit("room_error", { message: "その合言葉の部屋は見つかりませんでした。" });
             return;
         }
 
-        if (currentRoomId && currentRoomId !== cleanRoomId && rooms.has(currentRoomId)) {
-            removePlayerFromRoom(rooms.get(currentRoomId), currentPlayerId, false);
+        const resolvedPlayerId = String(playerId || socket.id);
+
+        if (currentRoomId && currentRoomId !== cleanPassphrase && rooms.has(currentRoomId)) {
+            markPlayerTemporarilyDisconnected(rooms.get(currentRoomId), currentPlayerId, socket.id);
         }
 
-        const playerId = socket.id;
-        const playerName = getUniqueName(room.players, name || "ゲスト");
-        const isSpectator = Boolean(room.game.isGameStarted);
-
-        room.players.push({
-            id: playerId,
-            socketId: socket.id,
-            name: playerName,
-            spectator: isSpectator,
-            score: 0,
-            wins: 0,
-            isHost: false,
-            disconnected: false
-        });
-
-        room.socketToPlayerId.set(socket.id, playerId);
-        currentRoomId = cleanRoomId;
-        currentPlayerId = playerId;
-        socket.join(cleanRoomId);
-
-        room.game.log(
-            isSpectator
-                ? `👀 ${playerName} が観戦として入室しました。`
-                : `👥 ${playerName} が入室しました。`
-        );
-
-        socket.emit("room_joined", { roomId: cleanRoomId, playerId });
-        broadcastRoomState(room);
+        currentRoomId = cleanPassphrase;
+        currentPlayerId = resolvedPlayerId;
+        attachPlayerToRoom(room, socket, resolvedPlayerId, name, false);
     });
 
-    socket.on("leave_room", () => {
+    socket.on("rejoin_room", ({ playerId, roomId, name } = {}) => {
+        const cleanRoomId = normalizePassphrase(roomId);
+        const resolvedPlayerId = String(playerId || "").trim();
+        const room = rooms.get(cleanRoomId);
+
+        if (!room || !resolvedPlayerId) {
+            socket.emit("room_error", {
+                message: "以前の部屋は終了したか見つかりませんでした。",
+                clearSavedRoom: true
+            });
+            return;
+        }
+
+        const ok = attachPlayerToRoom(room, socket, resolvedPlayerId, name, true);
+        if (!ok) {
+            socket.emit("room_error", {
+                message: "復帰対象のデータが見つかりませんでした。",
+                clearSavedRoom: true
+            });
+            return;
+        }
+
+        currentRoomId = cleanRoomId;
+        currentPlayerId = resolvedPlayerId;
+    });
+
+    socket.on("leave_room", ({ playerId } = {}) => {
+        const targetId = String(playerId || currentPlayerId || "");
         if (!currentRoomId || !rooms.has(currentRoomId)) {
             socket.emit("left_room");
             return;
         }
         const room = rooms.get(currentRoomId);
-        const pid = currentPlayerId;
         currentRoomId = null;
         currentPlayerId = null;
-        removePlayerFromRoom(room, pid, true);
+        leavePlayerExplicitly(room, targetId, true);
     });
 
-    socket.on("update_settings", ({ initialCoins, customTurns } = {}) => {
+    socket.on("update_settings", ({ playerId, initialCoins, customTurns } = {}) => {
         if (!currentRoomId || !rooms.has(currentRoomId)) return;
         const room = rooms.get(currentRoomId);
-        const actor = room.players.find((p) => p.id === currentPlayerId);
+        const actorId = String(playerId || currentPlayerId || "");
+        const actor = room.players.find((p) => p.id === actorId);
         if (!actor || !actor.isHost) return;
 
         if (initialCoins !== undefined) {
@@ -262,10 +381,11 @@ io.on("connection", (socket) => {
         broadcastRoomState(room);
     });
 
-    socket.on("start_game", () => {
+    socket.on("start_game", ({ playerId } = {}) => {
         if (!currentRoomId || !rooms.has(currentRoomId)) return;
         const room = rooms.get(currentRoomId);
-        const actor = room.players.find((p) => p.id === currentPlayerId);
+        const actorId = String(playerId || currentPlayerId || "");
+        const actor = room.players.find((p) => p.id === actorId);
         if (!actor || !actor.isHost) return;
 
         const result = room.game.initRound(room.players);
@@ -276,10 +396,11 @@ io.on("connection", (socket) => {
         broadcastRoomState(room);
     });
 
-    socket.on("next_round", () => {
+    socket.on("next_round", ({ playerId } = {}) => {
         if (!currentRoomId || !rooms.has(currentRoomId)) return;
         const room = rooms.get(currentRoomId);
-        const actor = room.players.find((p) => p.id === currentPlayerId);
+        const actorId = String(playerId || currentPlayerId || "");
+        const actor = room.players.find((p) => p.id === actorId);
         if (!actor || !actor.isHost) return;
 
         if (room.game.lastRoundWinnerId) {
@@ -297,43 +418,47 @@ io.on("connection", (socket) => {
         broadcastRoomState(room);
     });
 
-    socket.on("abort_game", () => {
+    socket.on("abort_game", ({ playerId } = {}) => {
         if (!currentRoomId || !rooms.has(currentRoomId)) return;
         const room = rooms.get(currentRoomId);
-        const actor = room.players.find((p) => p.id === currentPlayerId);
+        const actorId = String(playerId || currentPlayerId || "");
+        const actor = room.players.find((p) => p.id === actorId);
         if (!actor || !actor.isHost) return;
 
         room.game.abortGame();
         broadcastRoomState(room);
     });
 
-    socket.on("player_action", ({ actionValue } = {}) => {
+    socket.on("player_action", ({ playerId, actionValue } = {}) => {
         if (!currentRoomId || !rooms.has(currentRoomId)) return;
         const room = rooms.get(currentRoomId);
-        const accepted = room.game.playCard(currentPlayerId, actionValue);
+        const actorId = String(playerId || currentPlayerId || "");
+        const accepted = room.game.playCard(actorId, actionValue);
         if (accepted) {
             broadcastRoomState(room);
         }
     });
 
-    socket.on("kick_player", ({ targetId } = {}) => {
+    socket.on("kick_player", ({ playerId, targetId } = {}) => {
         if (!currentRoomId || !rooms.has(currentRoomId)) return;
         const room = rooms.get(currentRoomId);
-        const actor = room.players.find((p) => p.id === currentPlayerId);
-        if (!actor || !actor.isHost || targetId === currentPlayerId) return;
+        const actorId = String(playerId || currentPlayerId || "");
+        const actor = room.players.find((p) => p.id === actorId);
+        if (!actor || !actor.isHost || !targetId || targetId === actorId) return;
 
         const target = room.players.find((p) => p.id === targetId);
         if (target) {
             room.game.log(`👢 ${target.name} がキックされました。`);
         }
-        removePlayerFromRoom(room, targetId, true);
+        leavePlayerExplicitly(room, targetId, true);
     });
 
-    socket.on("transfer_host", ({ targetId } = {}) => {
+    socket.on("transfer_host", ({ playerId, targetId } = {}) => {
         if (!currentRoomId || !rooms.has(currentRoomId)) return;
         const room = rooms.get(currentRoomId);
-        const actor = room.players.find((p) => p.id === currentPlayerId);
-        if (!actor || !actor.isHost || targetId === currentPlayerId) return;
+        const actorId = String(playerId || currentPlayerId || "");
+        const actor = room.players.find((p) => p.id === actorId);
+        if (!actor || !actor.isHost || !targetId || targetId === actorId) return;
 
         const target = room.players.find((p) => p.id === targetId && !p.disconnected);
         if (!target) return;
@@ -345,10 +470,12 @@ io.on("connection", (socket) => {
         broadcastRoomState(room);
     });
 
-    socket.on("request_sync", () => {
-        if (!currentRoomId || !rooms.has(currentRoomId)) return;
-        const room = rooms.get(currentRoomId);
-        socket.emit("room_state", buildPayloadForPlayer(room, currentPlayerId));
+    socket.on("request_sync", ({ playerId, roomId } = {}) => {
+        const targetRoomId = normalizePassphrase(roomId || currentRoomId);
+        const targetPlayerId = String(playerId || currentPlayerId || "");
+        if (!targetRoomId || !rooms.has(targetRoomId)) return;
+        const room = rooms.get(targetRoomId);
+        socket.emit("room_state", buildPayloadForPlayer(room, targetPlayerId));
     });
 
     socket.on("disconnect", () => {
@@ -357,7 +484,7 @@ io.on("connection", (socket) => {
         const pid = currentPlayerId;
         currentRoomId = null;
         currentPlayerId = null;
-        removePlayerFromRoom(room, pid, false);
+        markPlayerTemporarilyDisconnected(room, pid, socket.id);
     });
 });
 

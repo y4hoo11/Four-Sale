@@ -25,13 +25,17 @@
 
         <hr style="border: none; border-top: 1px solid #e1d7c1; margin: 20px 0;">
 
-        <button id="be-host-btn" class="btn-primary" style="margin-bottom: 15px;">🏠 新しい部屋を作る (ホスト)</button>
+        <div class="input-group">
+            <label for="create-passphrase-input">作成する部屋の合言葉:</label>
+            <input type="text" id="create-passphrase-input" placeholder="例: 秘密の合言葉" maxlength="32">
+        </div>
+        <button id="be-host-btn" class="btn-primary" style="margin-bottom: 15px;">🏠 合言葉で新しい部屋を作る (ホスト)</button>
 
         <div class="input-group" style="margin-top: 15px;">
-            <label for="room-id-input">入室する部屋ID (8桁の数字):</label>
-            <input type="text" id="room-id-input" placeholder="例: 12345678" maxlength="8">
+            <label for="room-id-input">入室する部屋の合言葉:</label>
+            <input type="text" id="room-id-input" placeholder="同じ合言葉を入力" maxlength="32">
         </div>
-        <button id="join-room-btn" class="btn-secondary">🌐 友達の部屋に入る (ゲスト)</button>
+        <button id="join-room-btn" class="btn-secondary">🌐 合言葉の部屋に入る (ゲスト)</button>
     </div>
 
     <div id="lobby-container" class="panel-light" style="display: none;">
@@ -42,7 +46,7 @@
 
         <div class="lobby-room-id-wrapper">
             <div id="lobby-room-id-display">
-                現在の部屋ID: <span id="lobby-current-room-id">---- ----</span>
+                現在の合言葉: <span id="lobby-current-room-id">----</span>
             </div>
         </div>
 
@@ -92,7 +96,7 @@
 
                 <div class="player-console-area">
                     <div id="console-info-text" class="console-info-text">
-                        あなたの現在の入札値: 0 k$ | あなたの手持ちコイン: 14 k$ \vert{} 入札の最低値: 1 k$
+                        あなたの現在の入札値: 0 k$ | あなたの手持ちコイン: 14 k$ | 入札の最低値: 1 k$
                     </div>
 
                     <div id="owned-cards-panel" style="background: rgba(255, 255, 255, 0.6); backdrop-filter: blur(2px); border-radius: 8px; padding: 10px; margin: 10px 0; border: 1px solid rgba(255,255,255,0.4);">

@@ -92,7 +92,7 @@ class RoomGameEngine {
             p.hasPassed = false;
         });
 
-        const count = this.players.length;
+        const count = this.players.filter((p) => p.alive).length;
         this.market = [];
         for (let i = 0; i < count; i++) {
             if (this.deck.length > 0) {
@@ -206,7 +206,8 @@ class RoomGameEngine {
     }
 
     resolveSellPhase() {
-        const submitList = [...this.players].sort((a, b) => (b.bid || 0) - (a.bid || 0));
+        const aliveList = this.players.filter((p) => p.alive);
+        const submitList = [...aliveList].sort((a, b) => (b.bid || 0) - (a.bid || 0));
         this.market.sort((a, b) => b - a);
 
         submitList.forEach((p, idx) => {
@@ -233,11 +234,52 @@ class RoomGameEngine {
         }
     }
 
+    onPlayerDisconnected(playerId) {
+        if (!this.isGameStarted) return;
+        const p = this.players.find((pl) => pl.id === playerId);
+        if (!p) return;
+
+        p.alive = false;
+        p.hasPassed = true;
+        p.hand = [];
+
+        if (this.phase === "BID") {
+            const currentTurnPlayer = this.players[this.turnIndex];
+            if (currentTurnPlayer && currentTurnPlayer.id === playerId) {
+                const activePlayers = this.players.filter((pl) => !pl.hasPassed && pl.alive);
+                if (activePlayers.length === 1) {
+                    const lastPlayer = activePlayers[0];
+                    const topProperty = this.market.shift();
+                    if (topProperty !== undefined) {
+                        lastPlayer.hand.push(topProperty);
+                        lastPlayer.history.push(topProperty);
+                    }
+                    lastPlayer.coins -= (lastPlayer.bid || 0);
+                    this.log(`👑 ${lastPlayer.name} が競りに勝ち、🪙${lastPlayer.bid || 0}枚 で物件 <b>No.${topProperty}</b> を獲得。`);
+                    this.checkPhaseTransition();
+                } else if (activePlayers.length === 0) {
+                    this.checkPhaseTransition();
+                } else {
+                    this.highestBid = Math.max(
+                        0,
+                        ...activePlayers.map((pl) => Number(pl.bid || 0))
+                    );
+                    this.advanceTurn();
+                }
+            }
+        } else if (this.phase === "SELL") {
+            const allSubmitted = this.players.every((pl) => pl.hasPassed || !pl.alive);
+            if (allSubmitted) {
+                this.resolveSellPhase();
+            }
+        }
+    }
+
     checkPhaseTransition() {
         if (this.deck.length > 0) {
             this.startLayout();
             this.turnIndex = 0;
-            if (this.players[0] && this.players[0].hasPassed) {
+            if (this.players[0] && (!this.players[0].alive || this.players[0].hasPassed)) {
                 this.advanceTurn();
             }
         } else if (this.phase === "BID") {
@@ -252,7 +294,7 @@ class RoomGameEngine {
             ];
             const uniqueChecks = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
-            const pCount = this.players.length;
+            const pCount = this.players.filter((p) => p.alive).length || this.players.length;
             const turns = this.customTurns || 5;
             const targetCardCount = pCount * turns;
 
@@ -286,6 +328,9 @@ class RoomGameEngine {
 
             this.startLayout();
             this.turnIndex = 0;
+            if (this.players[0] && (!this.players[0].alive || this.players[0].hasPassed)) {
+                this.advanceTurn();
+            }
         } else {
             this.endRound();
         }

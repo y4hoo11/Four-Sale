@@ -41,16 +41,27 @@ document.addEventListener("DOMContentLoaded", () => {
 
 function handleCreateRoom() {
     const nameInput = document.getElementById("name-input");
+    const passphraseInput = document.getElementById("create-passphrase-input");
+
     const myName = nameInput ? nameInput.value.trim() : "ホスト";
-    createRoom(myName);
+    const passphrase = passphraseInput ? passphraseInput.value.trim() : "";
+
+    if (!passphrase) {
+        alert("作成する部屋の合言葉を入力してください。");
+        passphraseInput?.focus();
+        return;
+    }
+
+    createRoom(myName, passphrase);
 }
 
 function handleJoinRoom() {
     const roomIdInput = document.getElementById("room-id-input");
-    const targetRoomId = roomIdInput ? roomIdInput.value.trim() : "";
+    const targetPassphrase = roomIdInput ? roomIdInput.value.trim() : "";
 
-    if (targetRoomId.length !== 8 || Number.isNaN(Number(targetRoomId))) {
-        alert("部屋IDは8桁の数字で入力してください。");
+    if (!targetPassphrase) {
+        alert("入室する部屋の合言葉を入力してください。");
+        roomIdInput?.focus();
         return;
     }
 
@@ -60,5 +71,5 @@ function handleJoinRoom() {
     const joinBtn = document.getElementById("join-room-btn");
     if (joinBtn) joinBtn.disabled = true;
 
-    joinRoomById(targetRoomId, myName);
+    joinRoomById(targetPassphrase, myName);
 }

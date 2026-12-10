@@ -57,7 +57,6 @@ function scheduleEmptyRoomCleanup(room) {
     const activeCount = room.players.filter((p) => !p.disconnected).length;
     if (activeCount > 0) return;
 
-    // 一時切断からの復帰用に5分間保持
     room.cleanupTimer = setTimeout(() => {
         const stillActive = room.players.filter((p) => !p.disconnected).length;
         if (stillActive === 0) {
@@ -233,12 +232,15 @@ function markPlayerTemporarilyDisconnected(room, playerId, socketId) {
     const player = room.players.find((p) => p.id === playerId);
     if (!player) return;
 
+    if (player.socketId && socketId && player.socketId !== socketId) {
+        room.socketToPlayerId.delete(socketId);
+        return;
+    }
+
     if (socketId) {
         room.socketToPlayerId.delete(socketId);
     }
-    if (player.socketId === socketId) {
-        player.socketId = null;
-    }
+    player.socketId = null;
     player.disconnected = true;
     room.game.log(`🔌 ${player.name} の通信が一時切断されました（復帰待機中）。`);
     room.game.onPlayerDisconnected(playerId);

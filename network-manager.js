@@ -1,5 +1,5 @@
 // network-manager.js
-import { updateUI } from "./ui-manager.js";
+import { updateUI, markFirstSyncComplete, resetSyncState } from "./ui-manager.js";
 
 export const socket = io();
 
@@ -47,6 +47,8 @@ window.myId = myId;
 export let currentRoomId = null;
 export let isHost = false;
 export let rawPlayerList = [];
+
+let hasConnectedOnce = false;
 
 // クライアント表示用の同期状態
 export const game = {
@@ -147,13 +149,15 @@ socket.on("connect", () => {
         currentDisplay.innerText = "接続済み";
     }
 
-    const lastRoom = currentRoomId || getLastRoomId();
-    if (lastRoom) {
+    const reconnectTargetRoom = hasConnectedOnce ? (currentRoomId || getLastRoomId()) : null;
+    hasConnectedOnce = true;
+
+    if (reconnectTargetRoom) {
         const nameInput = document.getElementById("name-input");
         const savedName = nameInput ? nameInput.value.trim() : "";
         socket.emit("rejoin_room", {
             playerId: myId,
-            roomId: lastRoom,
+            roomId: reconnectTargetRoom,
             name: savedName || undefined
         });
     }
@@ -178,10 +182,9 @@ socket.on("room_joined", ({ roomId, playerId }) => {
     const joinBtn = document.getElementById("join-room-btn");
     if (joinBtn) joinBtn.disabled = false;
 
-    import("./ui-manager.js").then((mod) => {
-        mod.markFirstSyncComplete();
-        updateUI();
-    });
+    markFirstSyncComplete();
+    updateUI();
+    socket.emit("request_sync", { playerId: myId, roomId: currentRoomId });
 });
 
 socket.on("room_state", (payload) => {
@@ -215,11 +218,8 @@ socket.on("room_state", (payload) => {
     }
 
     renderLogBox(game.logMessages);
-
-    import("./ui-manager.js").then((mod) => {
-        mod.markFirstSyncComplete();
-        mod.updateUI();
-    });
+    markFirstSyncComplete();
+    updateUI();
 });
 
 socket.on("room_error", ({ message, clearSavedRoom } = {}) => {
@@ -251,10 +251,8 @@ socket.on("left_room", () => {
     const lobbyDisplay = document.getElementById("lobby-current-room-id");
     if (lobbyDisplay) lobbyDisplay.textContent = "----";
 
-    import("./ui-manager.js").then((mod) => {
-        mod.resetSyncState();
-        mod.updateUI();
-    });
+    resetSyncState();
+    updateUI();
 });
 
 socket.on("disconnect", () => {

@@ -1,3 +1,4 @@
+/* style.css */
 /* ==========================================================================
    🧱 全体背景の調整（デフォルト背景を少し白く、マイルドに）
    ========================================================================== */
@@ -886,4 +887,77 @@ button:active, .btn-sidebar:active {
     );
     border-radius: inherit;
     pointer-events: none;
+}
+
+/* ==========================================================================
+   🃏 提示完了の裏向きカード＆自然な3D表裏回転アニメーション
+   ========================================================================== */
+.sell-card-slot {
+    margin-top: 4px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 98px;
+}
+
+.submitted-face-down {
+    width: 68px;
+    aspect-ratio: 1 / 1.43;
+    margin-top: 0;
+    cursor: default;
+}
+
+.flip-card {
+    perspective: 900px;
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    overflow: visible !important;
+}
+
+.flip-card:hover {
+    transform: none !important;
+    box-shadow: none !important;
+}
+
+.flip-card-inner {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    transform-style: preserve-3d;
+    transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+    transform: rotateY(0deg);
+}
+
+.flip-card-inner.is-flipped {
+    transform: rotateY(180deg);
+}
+
+.flip-card-face {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+    border-radius: 8px;
+    border: 2px solid #dcd1be;
+    background: #ffffff;
+    overflow: hidden;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12);
+    box-sizing: border-box;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.flip-card-back {
+    transform: rotateY(180deg);
+    border: 2px solid #ffffff;
+    background: linear-gradient(135deg, #a3e4d7 0%, #76d7c4 100%);
+    color: #ffffff;
+    justify-content: center;
 }

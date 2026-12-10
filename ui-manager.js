@@ -13,6 +13,8 @@ import {
 
 let currentSelectedCoins = 0;
 let isFirstSyncReceived = false;
+let prevSellAllSubmitted = false;
+let prevMarketSignature = "";
 
 export function markFirstSyncComplete() {
     isFirstSyncReceived = true;
@@ -21,6 +23,8 @@ export function markFirstSyncComplete() {
 export function resetSyncState() {
     isFirstSyncReceived = false;
     currentSelectedCoins = 0;
+    prevSellAllSubmitted = false;
+    prevMarketSignature = "";
 }
 
 function getCardEmoji(val) {
@@ -41,10 +45,8 @@ function getCardFramePath() {
     return `./image/Four Sale 柄.png`;
 }
 
-function createPropertyCardElement(val, { clickable = false, onClick = null } = {}) {
-    const card = document.createElement("div");
-    card.className = clickable ? "card" : "game-card";
-    card.innerHTML = `
+function createPropertyCardInnerHTML(val) {
+    return `
         <img src="${getCardImagePath(val)}" alt="物件 No.${val}" class="card-image"
             onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';">
         <div class="card-illustration-fallback" style="display:none;">${getCardEmoji(val)}</div>
@@ -54,6 +56,100 @@ function createPropertyCardElement(val, { clickable = false, onClick = null } = 
         <div class="card-num card-num-bottom-left">${val}</div>
         <div class="card-num card-num-bottom-right">${val}</div>
     `;
+}
+
+function createCheckCardInnerHTML(val) {
+    return `
+        <div class="card-num card-num-top-left" style="color:#27ae60;">$${val}k</div>
+        <div class="card-num card-num-top-right" style="color:#27ae60;">$${val}k</div>
+        <div class="card-illustration">💵</div>
+        <div class="card-num card-num-bottom-left" style="color:#27ae60;">$${val}k</div>
+        <div class="card-num card-num-bottom-right" style="color:#27ae60;">$${val}k</div>
+    `;
+}
+
+function createFaceDownCardElement(labelText = "提示済") {
+    const faceDown = document.createElement("div");
+    faceDown.className = "deck-card submitted-face-down";
+    faceDown.innerHTML = `
+        <div style="font-size:0.7rem; opacity:0.85;">🎴</div>
+        <div class="card-illustration" style="font-size:1.5rem; margin:2px 0;">🎴</div>
+        <div style="font-size:0.7rem; font-weight:bold;">${labelText}</div>
+    `;
+    return faceDown;
+}
+
+function createFlippableCardElement({
+    frontHTML,
+    backHTML,
+    startFlipped = false,
+    flipDelayMs = 0,
+    frontExtraStyle = "",
+    backExtraStyle = "",
+    clickable = false,
+    onClick = null
+}) {
+    const wrapper = document.createElement("div");
+    wrapper.className = clickable ? "card flip-card" : "game-card flip-card";
+
+    const inner = document.createElement("div");
+    inner.className = "flip-card-inner";
+    if (startFlipped) {
+        inner.classList.add("is-flipped");
+    }
+
+    const front = document.createElement("div");
+    front.className = "flip-card-face flip-card-front";
+    if (frontExtraStyle) {
+        front.setAttribute("style", frontExtraStyle);
+    }
+    front.innerHTML = frontHTML;
+
+    const back = document.createElement("div");
+    back.className = "flip-card-face flip-card-back deck-card";
+    if (backExtraStyle) {
+        back.setAttribute("style", backExtraStyle);
+    }
+    back.innerHTML = backHTML;
+
+    inner.appendChild(back);
+    inner.appendChild(front);
+    wrapper.appendChild(inner);
+
+    if (clickable && typeof onClick === "function") {
+        wrapper.onclick = onClick;
+    }
+
+    if (startFlipped) {
+        requestAnimationFrame(() => {
+            setTimeout(() => {
+                inner.classList.remove("is-flipped");
+            }, flipDelayMs);
+        });
+    }
+
+    return wrapper;
+}
+
+function createPropertyCardElement(val, { clickable = false, onClick = null, animateFlip = false, flipDelayMs = 0 } = {}) {
+    if (animateFlip) {
+        return createFlippableCardElement({
+            frontHTML: createPropertyCardInnerHTML(val),
+            backHTML: `
+                <div style="font-size:0.75rem; opacity:0.8;">🎴</div>
+                <div class="card-illustration" style="font-size: 1.8rem; margin: 4px 0;">🎴</div>
+                <div style="font-size: 0.7rem; font-weight: bold;">OPEN</div>
+            `,
+            startFlipped: true,
+            flipDelayMs,
+            clickable,
+            onClick
+        });
+    }
+
+    const card = document.createElement("div");
+    card.className = clickable ? "card" : "game-card";
+    card.innerHTML = createPropertyCardInnerHTML(val);
     if (clickable && typeof onClick === "function") {
         card.onclick = onClick;
     }
@@ -67,7 +163,7 @@ export function updateUI() {
 
     const lobbyDisplay = document.getElementById("lobby-current-room-id");
     if (lobbyDisplay) {
-        lobbyDisplay.textContent = currentRoomId || "---- ----";
+        lobbyDisplay.textContent = currentRoomId || "----";
     }
 
     if (!window.myId || !currentRoomId) {
@@ -138,6 +234,8 @@ export function updateUI() {
     }
 
     if (!game.isGameStarted) {
+        prevSellAllSubmitted = false;
+        prevMarketSignature = "";
         renderLobbyPlayerList();
     } else if (game.players) {
         renderSidePlayerList();
@@ -250,7 +348,13 @@ function renderBidStatusBoard() {
     if (!boardEl) return;
     boardEl.innerHTML = "";
 
-    game.players.forEach((p) => {
+    const alivePlayers = game.players.filter((pl) => pl.alive);
+    const allSubmittedNow =
+        game.phase === "SELL" && alivePlayers.length > 0 && alivePlayers.every((pl) => pl.hasPassed);
+    const justOpenedSellCards = allSubmittedNow && !prevSellAllSubmitted;
+    prevSellAllSubmitted = allSubmittedNow;
+
+    game.players.forEach((p, idx) => {
         const box = document.createElement("div");
         box.className = "bid-box";
 
@@ -265,21 +369,14 @@ function renderBidStatusBoard() {
         if (game.phase === "BID") {
             const statusStr = p.hasPassed ? " <span style='color:#7f8c8d; font-weight:normal;'>(パス)</span>" : "";
             textContainer.innerHTML = `<strong>${p.name}</strong>: <span style='color:#e67e22; font-weight:bold;'>${p.bid || 0}</span> k$${statusStr}`;
-        } else {
-            const hasPlayed = p.hasPassed
-                ? "<span style='color:#2ecc71; font-weight:bold;'>🟢 提示完了</span>"
-                : "<span style='color:#7f8c8d;'>⏳ 選択中...</span>";
-            textContainer.innerHTML = `<strong>${p.name}</strong>: ${hasPlayed}`;
-        }
-        box.appendChild(textContainer);
+            box.appendChild(textContainer);
 
-        const coinPool = document.createElement("div");
-        coinPool.className = "coin-pool";
-        box.appendChild(coinPool);
+            const coinPool = document.createElement("div");
+            coinPool.className = "coin-pool";
+            box.appendChild(coinPool);
 
-        boardEl.appendChild(box);
+            boardEl.appendChild(box);
 
-        if (game.phase === "BID") {
             const coinCount = p.bid || 0;
             for (let i = 0; i < coinCount; i++) {
                 const coin = document.createElement("div");
@@ -291,6 +388,35 @@ function renderBidStatusBoard() {
                     coin.classList.add("fade-in-active");
                 }, i * 40);
             }
+        } else {
+            // SELL フェーズ
+            textContainer.innerHTML = `<strong>${p.name}</strong>`;
+            box.appendChild(textContainer);
+
+            const submissionSlot = document.createElement("div");
+            submissionSlot.className = "sell-card-slot";
+
+            if (p.hasPassed && p.bid) {
+                if (allSubmittedNow) {
+                    submissionSlot.appendChild(
+                        createPropertyCardElement(p.bid, {
+                            clickable: false,
+                            animateFlip: justOpenedSellCards,
+                            flipDelayMs: idx * 90
+                        })
+                    );
+                } else {
+                    submissionSlot.appendChild(createFaceDownCardElement("提示完了"));
+                }
+            } else {
+                const waitingSpan = document.createElement("span");
+                waitingSpan.style.cssText = "color:#7f8c8d; font-size:0.8rem;";
+                waitingSpan.innerText = "⏳ 選択中...";
+                submissionSlot.appendChild(waitingSpan);
+            }
+
+            box.appendChild(submissionSlot);
+            boardEl.appendChild(box);
         }
     });
 }
@@ -311,6 +437,9 @@ function renderMarket() {
     }
 
     const displayMarket = game.phase === "SELL" ? [...(game.market || [])].reverse() : (game.market || []);
+    const currentSignature = `${game.phase}:${displayMarket.join(",")}`;
+    const shouldAnimateOpen = currentSignature !== prevMarketSignature && displayMarket.length > 0;
+    prevMarketSignature = currentSignature;
 
     if (displayMarket.length === 0) {
         const emptyText = document.createElement("p");
@@ -319,21 +448,28 @@ function renderMarket() {
         emptyText.innerText = "場にオープンされたカードはありません";
         listEl.appendChild(emptyText);
     } else {
-        displayMarket.forEach((val) => {
+        displayMarket.forEach((val, idx) => {
             if (game.phase === "BID") {
-                listEl.appendChild(createPropertyCardElement(val, { clickable: false }));
+                listEl.appendChild(
+                    createPropertyCardElement(val, {
+                        clickable: false,
+                        animateFlip: shouldAnimateOpen,
+                        flipDelayMs: idx * 80
+                    })
+                );
             } else {
-                const card = document.createElement("div");
-                card.className = "game-card";
-                card.style.background = "#d4efdf";
-                card.style.borderColor = "#27ae60";
-                card.innerHTML = `
-                    <div class="card-num card-num-top-left" style="color:#27ae60;">$${val}k</div>
-                    <div class="card-num card-num-top-right" style="color:#27ae60;">$${val}k</div>
-                    <div class="card-illustration">💵</div>
-                    <div class="card-num card-num-bottom-left" style="color:#27ae60;">$${val}k</div>
-                    <div class="card-num card-num-bottom-right" style="color:#27ae60;">$${val}k</div>
-                `;
+                const card = createFlippableCardElement({
+                    frontHTML: createCheckCardInnerHTML(val),
+                    backHTML: `
+                        <div style="font-size:0.75rem; opacity:0.8;">💵</div>
+                        <div class="card-illustration" style="font-size: 1.8rem; margin: 4px 0;">💵</div>
+                        <div style="font-size: 0.7rem; font-weight: bold;">CHECK</div>
+                    `,
+                    startFlipped: shouldAnimateOpen,
+                    flipDelayMs: idx * 80,
+                    frontExtraStyle: "background: #d4efdf; border-color: #27ae60;",
+                    clickable: false
+                });
                 listEl.appendChild(card);
             }
         });

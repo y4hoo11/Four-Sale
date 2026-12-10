@@ -15,10 +15,12 @@ let currentSelectedCoins = 0;
 let isFirstSyncReceived = false;
 let prevSellAllSubmitted = false;
 let prevMarketSignature = "";
-let prevMarketSnapshot = [];
 let prevPlayerSnapshot = new Map();
 let sellRevealTimer = null;
 let sellCardsRevealed = false;
+
+// スライド完了まで「獲得済み」欄への描画を保留するカード（playerId -> [val, ...]）
+const pendingOwnedByPlayer = new Map();
 
 export function markFirstSyncComplete() {
     isFirstSyncReceived = true;
@@ -29,13 +31,55 @@ export function resetSyncState() {
     currentSelectedCoins = 0;
     prevSellAllSubmitted = false;
     prevMarketSignature = "";
-    prevMarketSnapshot = [];
     prevPlayerSnapshot = new Map();
     sellCardsRevealed = false;
+    pendingOwnedByPlayer.clear();
     if (sellRevealTimer) {
         clearTimeout(sellRevealTimer);
         sellRevealTimer = null;
     }
+}
+
+function addPendingOwned(playerId, cardVal) {
+    const list = pendingOwnedByPlayer.get(playerId) || [];
+    list.push(cardVal);
+    pendingOwnedByPlayer.set(playerId, list);
+}
+
+function consumeOnePendingOwned(playerId, cardVal) {
+    const list = pendingOwnedByPlayer.get(playerId);
+    if (!list || list.length === 0) return;
+    const idx = list.indexOf(cardVal);
+    if (idx !== -1) {
+        list.splice(idx, 1);
+    } else {
+        list.shift();
+    }
+    if (list.length === 0) {
+        pendingOwnedByPlayer.delete(playerId);
+    } else {
+        pendingOwnedByPlayer.set(playerId, list);
+    }
+}
+
+function getDisplayHistoryForPlayer(player) {
+    const history = player && Array.isArray(player.history) ? [...player.history] : [];
+    const pending = pendingOwnedByPlayer.get(player.id);
+    if (!pending || pending.length === 0) {
+        return history;
+    }
+
+    // 末尾側から、現在スライド中の保留分だけ除外して表示する
+    const toExclude = [...pending];
+    const result = [...history];
+    for (let i = result.length - 1; i >= 0 && toExclude.length > 0; i--) {
+        const idx = toExclude.indexOf(result[i]);
+        if (idx !== -1) {
+            toExclude.splice(idx, 1);
+            result.splice(i, 1);
+        }
+    }
+    return result;
 }
 
 function getCardEmoji(val) {
@@ -185,7 +229,7 @@ function getPlayerBoardBox(playerId) {
     return null;
 }
 
-function getNextOwnedSlotRect(cardWidth = 92, cardHeight = 131) {
+function getNextOwnedSlotRect(cardWidth = 92, cardHeight = 131.56) {
     const ownedListEl = document.getElementById("owned-cards-list");
     if (!ownedListEl) return null;
     const listRect = ownedListEl.getBoundingClientRect();
@@ -195,7 +239,7 @@ function getNextOwnedSlotRect(cardWidth = 92, cardHeight = 131) {
     if (existingCards.length === 0) {
         return {
             left: listRect.left,
-            top: listRect.bottom - cardHeight,
+            top: listRect.top,
             width: cardWidth,
             height: cardHeight
         };
@@ -208,7 +252,7 @@ function getNextOwnedSlotRect(cardWidth = 92, cardHeight = 131) {
     if (nextLeft + cardWidth <= listRect.right + 4) {
         return {
             left: nextLeft,
-            top: lastRect.bottom - cardHeight,
+            top: lastRect.top,
             width: lastRect.width || cardWidth,
             height: lastRect.height || cardHeight
         };
@@ -243,7 +287,7 @@ function animateCardSlideAndFade({
     flyer.style.width = `${fromRect.width}px`;
     flyer.style.height = `${fromRect.height}px`;
     flyer.style.opacity = "1";
-    flyer.style.transition = `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease`;
+    flyer.style.transition = `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease`;
 
     const face = document.createElement("div");
     face.className = "game-card";
@@ -277,10 +321,15 @@ function animateCardSlideAndFade({
             setTimeout(() => {
                 flyer.remove();
                 if (typeof onArrive === "function") onArrive();
-            }, 220);
+            }, 180);
         } else {
-            flyer.remove();
-            if (typeof onArrive === "function") onArrive();
+            // 到着と同時に実カードを配置し、オーバーレイを即座に外して二重表示を防ぐ
+            if (typeof onArrive === "function") {
+                onArrive();
+            }
+            requestAnimationFrame(() => {
+                flyer.remove();
+            });
         }
     }, durationMs);
 }
@@ -293,12 +342,18 @@ function triggerWonPropertyAnimations(newlyAcquiredByPlayer) {
         const isMe = playerId === window.myId;
         const playerBox = getPlayerBoardBox(playerId);
         const targetRect = isMe
-            ? getNextOwnedSlotRect(92, 131) || (playerBox ? playerBox.getBoundingClientRect() : null)
+            ? getNextOwnedSlotRect(92, 131.56) || (playerBox ? playerBox.getBoundingClientRect() : null)
             : playerBox
                 ? playerBox.getBoundingClientRect()
                 : null;
 
-        if (!targetRect) return;
+        if (!targetRect) {
+            if (isMe) {
+                consumeOnePendingOwned(playerId, cardVal);
+                renderOwnedCards();
+            }
+            return;
+        }
 
         let sourceRect = null;
         const matchedIdx = marketCardEls.findIndex((el) => {
@@ -318,11 +373,17 @@ function triggerWonPropertyAnimations(newlyAcquiredByPlayer) {
                 left: listRect.left + 16,
                 top: listRect.top + 36,
                 width: 92,
-                height: 131
+                height: 131.56
             };
         }
 
-        if (!sourceRect) return;
+        if (!sourceRect) {
+            if (isMe) {
+                consumeOnePendingOwned(playerId, cardVal);
+                renderOwnedCards();
+            }
+            return;
+        }
 
         const destRect = isMe
             ? targetRect
@@ -330,7 +391,7 @@ function triggerWonPropertyAnimations(newlyAcquiredByPlayer) {
                   left: targetRect.left + targetRect.width / 2 - 36,
                   top: targetRect.top + 34,
                   width: 72,
-                  height: 103
+                  height: 102.96
               };
 
         animateCardSlideAndFade({
@@ -342,6 +403,7 @@ function triggerWonPropertyAnimations(newlyAcquiredByPlayer) {
             fadeOutAtEnd: !isMe,
             onArrive: () => {
                 if (isMe) {
+                    consumeOnePendingOwned(playerId, cardVal);
                     renderOwnedCards();
                 }
             }
@@ -375,7 +437,7 @@ function triggerSellResolutionSlideAnimations(submittedSnapshotList) {
             left: boxRect.left + boxRect.width / 2 - 36,
             top: boxRect.top + 28,
             width: 72,
-            height: 103
+            height: 102.96
         };
 
         animateCardSlideAndFade({
@@ -412,10 +474,18 @@ function detectStateTransitions() {
                     prevCounts.set(v, count - 1);
                 } else {
                     newlyAcquired.push({ playerId: p.id, cardVal: v });
+                    if (p.id === window.myId) {
+                        addPendingOwned(p.id, v);
+                    }
                 }
             });
         }
     });
+
+    if (newlyAcquired.some((item) => item.playerId === window.myId)) {
+        // 新規獲得分を「獲得済み」欄から一時除外した状態で再描画し、スライド後に左詰めで収める
+        renderOwnedCards();
+    }
 
     const alivePlayers = (game.players || []).filter((pl) => pl.alive);
     const allSubmittedNow =
@@ -434,7 +504,6 @@ function detectStateTransitions() {
                 playerIndex: game.players.findIndex((gp) => gp.id === p.id)
             }));
 
-        // まずオープン回転を見せたあと、確定後に各自の場へスライド入手させる
         sellRevealTimer = setTimeout(() => {
             sellCardsRevealed = true;
             triggerSellResolutionSlideAnimations(snapshotForSlide);
@@ -445,7 +514,6 @@ function detectStateTransitions() {
     }
 
     prevSellAllSubmitted = allSubmittedNow;
-    prevMarketSnapshot = Array.isArray(game.market) ? [...game.market] : [];
     prevPlayerSnapshot = currentSnapshotMap;
 
     if (newlyAcquired.length > 0) {
@@ -538,9 +606,9 @@ export function updateUI() {
     if (!game.isGameStarted) {
         prevSellAllSubmitted = false;
         prevMarketSignature = "";
-        prevMarketSnapshot = [];
         prevPlayerSnapshot = new Map();
         sellCardsRevealed = false;
+        pendingOwnedByPlayer.clear();
         renderLobbyPlayerList();
     } else if (game.players) {
         renderSidePlayerList();
@@ -805,13 +873,13 @@ function renderOwnedCards() {
     ownedListEl.style.gap = "10px";
 
     const me = game.players.find((p) => p.id === window.myId);
-    const history = me && Array.isArray(me.history) ? me.history : [];
-    if (history.length === 0) {
+    const displayHistory = getDisplayHistoryForPlayer(me);
+    if (displayHistory.length === 0) {
         ownedListEl.innerHTML = "<span style='color:#7f8c8d; font-size:0.85rem;'>まだ獲得した物件はありません</span>";
         return;
     }
 
-    history.forEach((val) => {
+    displayHistory.forEach((val) => {
         if (!val) return;
         ownedListEl.appendChild(createPropertyCardElement(val, { clickable: false }));
     });

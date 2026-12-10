@@ -93,14 +93,8 @@ socket.on("connect", () => {
     window.myId = myId;
 
     const currentDisplay = document.getElementById("current-display-id");
-    const parentDisplay = document.getElementById("my-peer-id");
     if (currentDisplay) {
-        currentDisplay.innerText = `接続中 (${socket.id.slice(0, 8)}) - クリックでコピー`;
-        if (parentDisplay) {
-            parentDisplay.onclick = () => {
-                navigator.clipboard.writeText(socket.id).catch((err) => console.error(err));
-            };
-        }
+        currentDisplay.innerText = "接続済み";
     }
     updateUI();
 });
@@ -189,6 +183,6 @@ socket.on("left_room", () => {
 socket.on("disconnect", () => {
     const currentDisplay = document.getElementById("current-display-id");
     if (currentDisplay) {
-        currentDisplay.innerText = "切断されました（再接続中...）";
+        currentDisplay.innerText = "切断されました";
     }
 });

@@ -4,29 +4,29 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>フォーセール (For Sale)</title>
-    <script src="https://unpkg.com/peerjs@1.4.7/dist/peerjs.min.js"></script>
+    <script src="/socket.io/socket.io.js"></script>
     <link rel="stylesheet" href="./style.css">
 </head>
 <body>
 
     <h1>🏢 FOR SALE (フォーセール)</h1>
-    
-    <div id="my-peer-id">
-        MyID: <span id="current-display-id">部屋IDを生成中...</span>
+
+    <div id="my-peer-id" style="cursor: default;">
+        通信状態: <span id="current-display-id">未接続</span>
     </div>
 
     <div id="setup-container" class="panel-light">
         <h2>ルームセットアップ</h2>
-        
+
         <div class="input-group">
             <label for="name-input">あなたの名前:</label>
             <input type="text" id="name-input" value="プレイヤー">
         </div>
-        
+
         <hr style="border: none; border-top: 1px solid #e1d7c1; margin: 20px 0;">
-        
+
         <button id="be-host-btn" class="btn-primary" style="margin-bottom: 15px;">🏠 新しい部屋を作る (ホスト)</button>
-        
+
         <div class="input-group" style="margin-top: 15px;">
             <label for="room-id-input">入室する部屋ID (8桁の数字):</label>
             <input type="text" id="room-id-input" placeholder="例: 12345678" maxlength="8">
@@ -39,7 +39,7 @@
             <h2>📋 待機ロビー</h2>
             <button id="lobby-leave-btn" class="btn-danger">部屋を離脱</button>
         </div>
-        
+
         <div class="lobby-room-id-wrapper">
             <div id="lobby-room-id-display">
                 現在の部屋ID: <span id="lobby-current-room-id">---- ----</span>
@@ -62,7 +62,7 @@
 
     <div id="game-container" style="display: none;">
         <div class="game-board">
-        
+
             <div class="game-top-bar">
                 <button id="leave-room-btn" class="btn-danger game-top-leave-btn">🚪 離脱</button>
                 <div class="game-top-center">
@@ -76,14 +76,14 @@
             </div>
 
             <div class="game-main-area">
-            
+
                 <div class="market-and-deck">
                     <div class="auction-board-wrapper">
                         <div class="market-container">
                             <h3 id="market-title-text" class="market-title">競売にかけられた物件</h3>
                             <div id="card-tracker-list" class="market-cards"></div>
                         </div>
-                        
+
                         <div id="deck-pile-container"></div>
                     </div>
                 </div>
@@ -92,13 +92,13 @@
 
                 <div class="player-console-area">
                     <div id="console-info-text" class="console-info-text">
-                        あなたの現在の入札値: 0 k$ | あなたの手持ちコイン: 14 k$ | 入札の最低値: 1 k$
+                        あなたの現在の入札値: 0 k$ | あなたの手持ちコイン: 14 k$ \vert{} 入札の最低値: 1 k$
                     </div>
-                    
+
                     <div id="owned-cards-panel" style="background: rgba(255, 255, 255, 0.6); backdrop-filter: blur(2px); border-radius: 8px; padding: 10px; margin: 10px 0; border: 1px solid rgba(255,255,255,0.4);">
                         <div style="font-size: 0.85rem; font-weight: bold; color: #555; margin-bottom: 5px;">🏡 獲得済みの物件カード</div>
                         <div id="owned-cards-list" style="display: flex; flex-wrap: wrap; gap: 5px; min-height: 40px;">
-                            </div>
+                        </div>
                     </div>
 
                     <div id="card-area"></div>
@@ -111,7 +111,7 @@
             <div style="grid-column: 1 / span 2; width: 100%;">
                 <div id="log-box"></div>
             </div>
-        
+
             <div class="host-abort-wrapper">
                 <button id="host-abort-btn" class="btn-danger" style="display: none;">
                     🛑 ゲームを強制終了してロビーに戻る

@@ -15,6 +15,10 @@ let currentSelectedCoins = 0;
 let isFirstSyncReceived = false;
 let prevSellAllSubmitted = false;
 let prevMarketSignature = "";
+let prevMarketSnapshot = [];
+let prevPlayerSnapshot = new Map();
+let sellRevealTimer = null;
+let sellCardsRevealed = false;
 
 export function markFirstSyncComplete() {
     isFirstSyncReceived = true;
@@ -25,6 +29,13 @@ export function resetSyncState() {
     currentSelectedCoins = 0;
     prevSellAllSubmitted = false;
     prevMarketSignature = "";
+    prevMarketSnapshot = [];
+    prevPlayerSnapshot = new Map();
+    sellCardsRevealed = false;
+    if (sellRevealTimer) {
+        clearTimeout(sellRevealTimer);
+        sellRevealTimer = null;
+    }
 }
 
 function getCardEmoji(val) {
@@ -68,13 +79,13 @@ function createCheckCardInnerHTML(val) {
     `;
 }
 
-function createFaceDownCardElement(labelText = "提示済") {
+function createFaceDownCardElement(extraClass = "submitted-face-down") {
     const faceDown = document.createElement("div");
-    faceDown.className = "deck-card submitted-face-down";
+    faceDown.className = `deck-card ${extraClass}`;
     faceDown.innerHTML = `
-        <div style="font-size:0.7rem; opacity:0.85;">🎴</div>
-        <div class="card-illustration" style="font-size:1.5rem; margin:2px 0;">🎴</div>
-        <div style="font-size:0.7rem; font-weight:bold;">${labelText}</div>
+        <div style="font-size:0.75rem; opacity:0.9;">🎴</div>
+        <div class="card-illustration" style="font-size:1.6rem; margin:2px 0;">🎴</div>
+        <div style="font-size:0.7rem; font-weight:bold;">裏向き</div>
     `;
     return faceDown;
 }
@@ -82,15 +93,16 @@ function createFaceDownCardElement(labelText = "提示済") {
 function createFlippableCardElement({
     frontHTML,
     backHTML,
-    startFlipped = false,
+    startFlipped = true,
     flipDelayMs = 0,
     frontExtraStyle = "",
     backExtraStyle = "",
     clickable = false,
-    onClick = null
+    onClick = null,
+    extraWrapperClass = ""
 }) {
     const wrapper = document.createElement("div");
-    wrapper.className = clickable ? "card flip-card" : "game-card flip-card";
+    wrapper.className = `${clickable ? "card flip-card" : "game-card flip-card"} ${extraWrapperClass}`.trim();
 
     const inner = document.createElement("div");
     inner.className = "flip-card-inner";
@@ -106,7 +118,7 @@ function createFlippableCardElement({
     front.innerHTML = frontHTML;
 
     const back = document.createElement("div");
-    back.className = "flip-card-face flip-card-back deck-card";
+    back.className = "flip-card-face flip-card-back";
     if (backExtraStyle) {
         back.setAttribute("style", backExtraStyle);
     }
@@ -122,38 +134,323 @@ function createFlippableCardElement({
 
     if (startFlipped) {
         requestAnimationFrame(() => {
-            setTimeout(() => {
-                inner.classList.remove("is-flipped");
-            }, flipDelayMs);
+            requestAnimationFrame(() => {
+                setTimeout(() => {
+                    inner.classList.remove("is-flipped");
+                }, flipDelayMs);
+            });
         });
     }
 
     return wrapper;
 }
 
-function createPropertyCardElement(val, { clickable = false, onClick = null, animateFlip = false, flipDelayMs = 0 } = {}) {
+function createPropertyCardElement(
+    val,
+    { clickable = false, onClick = null, animateFlip = false, flipDelayMs = 0, extraWrapperClass = "" } = {}
+) {
     if (animateFlip) {
         return createFlippableCardElement({
             frontHTML: createPropertyCardInnerHTML(val),
             backHTML: `
-                <div style="font-size:0.75rem; opacity:0.8;">🎴</div>
-                <div class="card-illustration" style="font-size: 1.8rem; margin: 4px 0;">🎴</div>
+                <div style="font-size:0.75rem; opacity:0.9;">🎴</div>
+                <div class="card-illustration" style="font-size: 1.6rem; margin: 2px 0;">🎴</div>
                 <div style="font-size: 0.7rem; font-weight: bold;">OPEN</div>
             `,
             startFlipped: true,
             flipDelayMs,
             clickable,
-            onClick
+            onClick,
+            extraWrapperClass
         });
     }
 
     const card = document.createElement("div");
-    card.className = clickable ? "card" : "game-card";
+    card.className = `${clickable ? "card" : "game-card"} ${extraWrapperClass}`.trim();
     card.innerHTML = createPropertyCardInnerHTML(val);
     if (clickable && typeof onClick === "function") {
         card.onclick = onClick;
     }
     return card;
+}
+
+function getPlayerBoardBox(playerId) {
+    const boardEl = document.getElementById("bid-status-board");
+    if (!boardEl) return null;
+    const boxes = boardEl.querySelectorAll(".bid-box");
+    const idx = game.players.findIndex((p) => p.id === playerId);
+    if (idx !== -1 && boxes[idx]) {
+        return boxes[idx];
+    }
+    return null;
+}
+
+function getNextOwnedSlotRect(cardWidth = 92, cardHeight = 131) {
+    const ownedListEl = document.getElementById("owned-cards-list");
+    if (!ownedListEl) return null;
+    const listRect = ownedListEl.getBoundingClientRect();
+    const existingCards = ownedListEl.querySelectorAll(".game-card, .card");
+    const gap = 10;
+
+    if (existingCards.length === 0) {
+        return {
+            left: listRect.left,
+            top: listRect.bottom - cardHeight,
+            width: cardWidth,
+            height: cardHeight
+        };
+    }
+
+    const lastCard = existingCards[existingCards.length - 1];
+    const lastRect = lastCard.getBoundingClientRect();
+    const nextLeft = lastRect.right + gap;
+
+    if (nextLeft + cardWidth <= listRect.right + 4) {
+        return {
+            left: nextLeft,
+            top: lastRect.bottom - cardHeight,
+            width: lastRect.width || cardWidth,
+            height: lastRect.height || cardHeight
+        };
+    }
+
+    return {
+        left: listRect.left,
+        top: lastRect.bottom + gap,
+        width: lastRect.width || cardWidth,
+        height: lastRect.height || cardHeight
+    };
+}
+
+function animateCardSlideAndFade({
+    cardValue,
+    isCheck = false,
+    fromRect,
+    toRect,
+    durationMs = 520,
+    fadeOutAtEnd = true,
+    onArrive = null
+}) {
+    if (!fromRect || !toRect) {
+        if (typeof onArrive === "function") onArrive();
+        return;
+    }
+
+    const flyer = document.createElement("div");
+    flyer.className = "flying-card-overlay";
+    flyer.style.left = `${fromRect.left}px`;
+    flyer.style.top = `${fromRect.top}px`;
+    flyer.style.width = `${fromRect.width}px`;
+    flyer.style.height = `${fromRect.height}px`;
+    flyer.style.opacity = "1";
+    flyer.style.transition = `transform ${durationMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease`;
+
+    const face = document.createElement("div");
+    face.className = "game-card";
+    face.style.width = "100%";
+    face.style.height = "100%";
+    if (isCheck) {
+        face.style.background = "#d4efdf";
+        face.style.borderColor = "#27ae60";
+        face.innerHTML = createCheckCardInnerHTML(cardValue);
+    } else {
+        face.innerHTML = createPropertyCardInnerHTML(cardValue);
+    }
+
+    flyer.appendChild(face);
+    document.body.appendChild(flyer);
+
+    const dx = toRect.left - fromRect.left;
+    const dy = toRect.top - fromRect.top;
+    const scaleX = toRect.width / (fromRect.width || 1);
+    const scaleY = toRect.height / (fromRect.height || 1);
+
+    requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+            flyer.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})`;
+        });
+    });
+
+    setTimeout(() => {
+        if (fadeOutAtEnd) {
+            flyer.style.opacity = "0";
+            setTimeout(() => {
+                flyer.remove();
+                if (typeof onArrive === "function") onArrive();
+            }, 220);
+        } else {
+            flyer.remove();
+            if (typeof onArrive === "function") onArrive();
+        }
+    }, durationMs);
+}
+
+function triggerWonPropertyAnimations(newlyAcquiredByPlayer) {
+    const marketListEl = document.getElementById("card-tracker-list");
+    const marketCardEls = marketListEl ? Array.from(marketListEl.querySelectorAll(".game-card, .card")) : [];
+
+    newlyAcquiredByPlayer.forEach(({ playerId, cardVal }) => {
+        const isMe = playerId === window.myId;
+        const playerBox = getPlayerBoardBox(playerId);
+        const targetRect = isMe
+            ? getNextOwnedSlotRect(92, 131) || (playerBox ? playerBox.getBoundingClientRect() : null)
+            : playerBox
+                ? playerBox.getBoundingClientRect()
+                : null;
+
+        if (!targetRect) return;
+
+        let sourceRect = null;
+        const matchedIdx = marketCardEls.findIndex((el) => {
+            if (el.dataset.animConsumed === "true") return false;
+            const nums = el.querySelectorAll(".card-num");
+            return nums.length > 0 && String(nums[0].textContent).trim() === String(cardVal);
+        });
+
+        if (matchedIdx !== -1) {
+            const matchedEl = marketCardEls[matchedIdx];
+            matchedEl.dataset.animConsumed = "true";
+            sourceRect = matchedEl.getBoundingClientRect();
+            matchedEl.style.visibility = "hidden";
+        } else if (marketListEl) {
+            const listRect = marketListEl.getBoundingClientRect();
+            sourceRect = {
+                left: listRect.left + 16,
+                top: listRect.top + 36,
+                width: 92,
+                height: 131
+            };
+        }
+
+        if (!sourceRect) return;
+
+        const destRect = isMe
+            ? targetRect
+            : {
+                  left: targetRect.left + targetRect.width / 2 - 36,
+                  top: targetRect.top + 34,
+                  width: 72,
+                  height: 103
+              };
+
+        animateCardSlideAndFade({
+            cardValue: cardVal,
+            isCheck: false,
+            fromRect: sourceRect,
+            toRect: destRect,
+            durationMs: 520,
+            fadeOutAtEnd: !isMe,
+            onArrive: () => {
+                if (isMe) {
+                    renderOwnedCards();
+                }
+            }
+        });
+    });
+}
+
+function triggerSellResolutionSlideAnimations(submittedSnapshotList) {
+    const boardEl = document.getElementById("bid-status-board");
+    if (!boardEl) return;
+    const boxes = boardEl.querySelectorAll(".bid-box");
+
+    submittedSnapshotList.forEach(({ playerId, cardVal, playerIndex }) => {
+        const box = boxes[playerIndex] || getPlayerBoardBox(playerId);
+        if (!box || !cardVal) return;
+
+        const slotEl = box.querySelector(".sell-card-slot");
+        const revealedEl = slotEl ? slotEl.querySelector(".sell-revealed-card, .flip-card") : null;
+        const sourceRect = revealedEl
+            ? revealedEl.getBoundingClientRect()
+            : slotEl
+                ? slotEl.getBoundingClientRect()
+                : box.getBoundingClientRect();
+
+        if (revealedEl) {
+            revealedEl.style.visibility = "hidden";
+        }
+
+        const boxRect = box.getBoundingClientRect();
+        const destRect = {
+            left: boxRect.left + boxRect.width / 2 - 36,
+            top: boxRect.top + 28,
+            width: 72,
+            height: 103
+        };
+
+        animateCardSlideAndFade({
+            cardValue: cardVal,
+            isCheck: false,
+            fromRect: sourceRect,
+            toRect: destRect,
+            durationMs: 520,
+            fadeOutAtEnd: true
+        });
+    });
+}
+
+function detectStateTransitions() {
+    const newlyAcquired = [];
+    const currentSnapshotMap = new Map();
+
+    (game.players || []).forEach((p, idx) => {
+        const prev = prevPlayerSnapshot.get(p.id);
+        const historyArr = Array.isArray(p.history) ? [...p.history] : [];
+        currentSnapshotMap.set(p.id, {
+            history: historyArr,
+            hasPassed: Boolean(p.hasPassed),
+            bid: Number(p.bid || 0),
+            index: idx
+        });
+
+        if (prev && game.phase === "BID") {
+            const prevCounts = new Map();
+            prev.history.forEach((v) => prevCounts.set(v, (prevCounts.get(v) || 0) + 1));
+            historyArr.forEach((v) => {
+                const count = prevCounts.get(v) || 0;
+                if (count > 0) {
+                    prevCounts.set(v, count - 1);
+                } else {
+                    newlyAcquired.push({ playerId: p.id, cardVal: v });
+                }
+            });
+        }
+    });
+
+    const alivePlayers = (game.players || []).filter((pl) => pl.alive);
+    const allSubmittedNow =
+        game.phase === "SELL" && alivePlayers.length > 0 && alivePlayers.every((pl) => pl.hasPassed);
+
+    if (allSubmittedNow && !prevSellAllSubmitted) {
+        sellCardsRevealed = false;
+        if (sellRevealTimer) {
+            clearTimeout(sellRevealTimer);
+        }
+        const snapshotForSlide = (game.players || [])
+            .filter((p) => p.alive && p.hasPassed && p.bid)
+            .map((p) => ({
+                playerId: p.id,
+                cardVal: p.bid,
+                playerIndex: game.players.findIndex((gp) => gp.id === p.id)
+            }));
+
+        // まずオープン回転を見せたあと、確定後に各自の場へスライド入手させる
+        sellRevealTimer = setTimeout(() => {
+            sellCardsRevealed = true;
+            triggerSellResolutionSlideAnimations(snapshotForSlide);
+            updateUI();
+        }, 850);
+    } else if (!allSubmittedNow) {
+        sellCardsRevealed = false;
+    }
+
+    prevSellAllSubmitted = allSubmittedNow;
+    prevMarketSnapshot = Array.isArray(game.market) ? [...game.market] : [];
+    prevPlayerSnapshot = currentSnapshotMap;
+
+    if (newlyAcquired.length > 0) {
+        triggerWonPropertyAnimations(newlyAcquired);
+    }
 }
 
 export function updateUI() {
@@ -166,24 +463,29 @@ export function updateUI() {
         lobbyDisplay.textContent = currentRoomId || "----";
     }
 
-    if (!window.myId || !currentRoomId) {
+    const isForcedDebugGame =
+        gameContainer && gameContainer.style.display === "block" && Array.isArray(game.players) && game.players.length > 0;
+
+    if ((!window.myId || !currentRoomId) && !isForcedDebugGame) {
         if (setupContainer) setupContainer.style.display = "block";
         if (lobbyContainer) lobbyContainer.style.display = "none";
         if (gameContainer) gameContainer.style.display = "none";
         return;
     }
 
-    if (setupContainer) setupContainer.style.display = "none";
+    if (!isForcedDebugGame) {
+        if (setupContainer) setupContainer.style.display = "none";
 
-    if (!isFirstSyncReceived) {
-        if (lobbyContainer) lobbyContainer.style.display = "block";
-        if (gameContainer) gameContainer.style.display = "none";
-    } else if (game.isGameStarted) {
-        if (lobbyContainer) lobbyContainer.style.display = "none";
-        if (gameContainer) gameContainer.style.display = "block";
-    } else {
-        if (lobbyContainer) lobbyContainer.style.display = "block";
-        if (gameContainer) gameContainer.style.display = "none";
+        if (!isFirstSyncReceived) {
+            if (lobbyContainer) lobbyContainer.style.display = "block";
+            if (gameContainer) gameContainer.style.display = "none";
+        } else if (game.isGameStarted) {
+            if (lobbyContainer) lobbyContainer.style.display = "none";
+            if (gameContainer) gameContainer.style.display = "block";
+        } else {
+            if (lobbyContainer) lobbyContainer.style.display = "block";
+            if (gameContainer) gameContainer.style.display = "none";
+        }
     }
 
     const roleDisplayEl = document.getElementById("role-display");
@@ -236,6 +538,9 @@ export function updateUI() {
     if (!game.isGameStarted) {
         prevSellAllSubmitted = false;
         prevMarketSignature = "";
+        prevMarketSnapshot = [];
+        prevPlayerSnapshot = new Map();
+        sellCardsRevealed = false;
         renderLobbyPlayerList();
     } else if (game.players) {
         renderSidePlayerList();
@@ -243,11 +548,12 @@ export function updateUI() {
         renderMarket();
         renderConsoleAndHand();
         renderOwnedCards();
+        detectStateTransitions();
     }
 
     renderCustomSettingsUI();
 
-    if (game.isGameStarted && game.players && game.players.length > 0) {
+    if (game.isGameStarted && game.players && game.players.length > 0 && currentRoomId) {
         const myGameData = game.players.find((p) => p.id === window.myId);
         if (myGameData && myGameData.coins === undefined) {
             sendRequestSync();
@@ -352,7 +658,6 @@ function renderBidStatusBoard() {
     const allSubmittedNow =
         game.phase === "SELL" && alivePlayers.length > 0 && alivePlayers.every((pl) => pl.hasPassed);
     const justOpenedSellCards = allSubmittedNow && !prevSellAllSubmitted;
-    prevSellAllSubmitted = allSubmittedNow;
 
     game.players.forEach((p, idx) => {
         const box = document.createElement("div");
@@ -389,7 +694,6 @@ function renderBidStatusBoard() {
                 }, i * 40);
             }
         } else {
-            // SELL フェーズ
             textContainer.innerHTML = `<strong>${p.name}</strong>`;
             box.appendChild(textContainer);
 
@@ -397,16 +701,17 @@ function renderBidStatusBoard() {
             submissionSlot.className = "sell-card-slot";
 
             if (p.hasPassed && p.bid) {
-                if (allSubmittedNow) {
+                if (allSubmittedNow && !sellCardsRevealed) {
                     submissionSlot.appendChild(
                         createPropertyCardElement(p.bid, {
                             clickable: false,
-                            animateFlip: justOpenedSellCards,
-                            flipDelayMs: idx * 90
+                            animateFlip: true,
+                            flipDelayMs: justOpenedSellCards ? idx * 90 : 0,
+                            extraWrapperClass: "sell-revealed-card"
                         })
                     );
-                } else {
-                    submissionSlot.appendChild(createFaceDownCardElement("提示完了"));
+                } else if (!allSubmittedNow) {
+                    submissionSlot.appendChild(createFaceDownCardElement("submitted-face-down"));
                 }
             } else {
                 const waitingSpan = document.createElement("span");
@@ -461,8 +766,8 @@ function renderMarket() {
                 const card = createFlippableCardElement({
                     frontHTML: createCheckCardInnerHTML(val),
                     backHTML: `
-                        <div style="font-size:0.75rem; opacity:0.8;">💵</div>
-                        <div class="card-illustration" style="font-size: 1.8rem; margin: 4px 0;">💵</div>
+                        <div style="font-size:0.75rem; opacity:0.9;">💵</div>
+                        <div class="card-illustration" style="font-size: 1.6rem; margin: 2px 0;">💵</div>
                         <div style="font-size: 0.7rem; font-weight: bold;">CHECK</div>
                     `,
                     startFlipped: shouldAnimateOpen,
@@ -493,7 +798,11 @@ function renderOwnedCards() {
     const ownedListEl = document.getElementById("owned-cards-list");
     if (!ownedListEl) return;
     ownedListEl.innerHTML = "";
+    ownedListEl.style.display = "flex";
+    ownedListEl.style.flexWrap = "wrap";
+    ownedListEl.style.justifyContent = "flex-start";
     ownedListEl.style.alignItems = "flex-end";
+    ownedListEl.style.gap = "10px";
 
     const me = game.players.find((p) => p.id === window.myId);
     const history = me && Array.isArray(me.history) ? me.history : [];

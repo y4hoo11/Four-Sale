@@ -210,7 +210,6 @@ function leavePlayerExplicitly(room, playerId, emitLeftEvent = true) {
 
     room.players.splice(idx, 1);
     room.game.log(`🚪 ${player.name} が部屋を離脱しました。`);
-    room.game.onPlayerDisconnected(playerId);
 
     const gpIdx = room.game.players.findIndex((p) => p.id === playerId);
     if (gpIdx !== -1 && !room.game.isGameStarted) {
@@ -227,6 +226,7 @@ function leavePlayerExplicitly(room, playerId, emitLeftEvent = true) {
     broadcastRoomState(room);
 }
 
+// 一時切断時は場のカード（market/deck）を一切減らさずそのまま保持する
 function markPlayerTemporarilyDisconnected(room, playerId, socketId) {
     if (!room || !playerId) return;
     const player = room.players.find((p) => p.id === playerId);
@@ -243,7 +243,6 @@ function markPlayerTemporarilyDisconnected(room, playerId, socketId) {
     player.socketId = null;
     player.disconnected = true;
     room.game.log(`🔌 ${player.name} の通信が一時切断されました（復帰待機中）。`);
-    room.game.onPlayerDisconnected(playerId);
 
     assignNextHostIfNeeded(room);
     broadcastRoomState(room);
